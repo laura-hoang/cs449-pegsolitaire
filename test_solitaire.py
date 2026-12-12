@@ -193,6 +193,134 @@ class TestRandomize(unittest.TestCase):
         self.assertEqual(game.peg_count(), 30)
 
 
+# ---------- sprint 4: record and replay ----------
+import os
+import tempfile
+
+from recording import GameRecorder, GameReplayer
+
+
+def _play_manual(game, randomize_at=()):
+    # play a manual game to the end, randomizing after the listed move numbers
+    while not game.is_game_over():
+        game.make_move(*game.get_legal_moves()[0])
+        if game.move_count in randomize_at and not game.is_game_over():
+            game.randomize_board()
+
+
+class RecordReplayTestCase(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix=".txt")
+        os.close(fd)
+
+    def tearDown(self):
+        os.remove(self.path)
+
+    def lines(self):
+        with open(self.path) as f:
+            return [l.strip() for l in f if l.strip() and not l.startswith("#")]
+
+
+class TestRecordManualGame(RecordReplayTestCase):
+    # user story 9: record a game
+    def test_header_has_mode_board_and_size(self):
+        game = create_game("Manual", 7, "Hexagon")
+        GameRecorder(game, self.path)
+        self.assertEqual(self.lines()[:3], ["MODE Manual", "BOARD Hexagon", "SIZE 7"])
+
+    def test_every_manual_move_is_recorded(self):
+        game = create_game("Manual", 7, "English", seed=1)
+        recorder = GameRecorder(game, self.path)
+        _play_manual(game)
+        recorder.record_result(game)
+        moves = [l for l in self.lines() if l.startswith("MOVE")]
+        self.assertEqual(len(moves), game.move_count)
+        self.assertTrue(self.lines()[-1].startswith("RESULT"))
+
+    def test_randomize_is_recorded_with_peg_layout(self):
+        game = create_game("Manual", 7, "English", seed=2)
+        GameRecorder(game, self.path)
+        game.make_move(*game.get_legal_moves()[0])
+        game.randomize_board()
+        rand = [l for l in self.lines() if l.startswith("RANDOMIZE")]
+        self.assertEqual(len(rand), 1)
+        self.assertEqual(len(rand[0].split()) - 1, game.peg_count())
+
+    def test_periodic_randomize_is_recorded(self):
+        game = create_game("Manual", 7, "English", seed=3, randomize_every=3)
+        GameRecorder(game, self.path)
+        for _ in range(3):
+            game.make_move(*game.get_legal_moves()[0])
+        self.assertTrue(self.lines()[-1].startswith("RANDOMIZE"))
+
+    def test_no_file_written_when_not_recording(self):
+        game = create_game("Manual", 7, "English")
+        game.make_move(*game.get_legal_moves()[0])
+        self.assertIsNone(game.recorder)
+
+
+class TestRecordAutomatedGame(RecordReplayTestCase):
+    def test_every_computer_move_is_recorded(self):
+        game = create_game("Automated", 7, "Diamond", seed=4)
+        recorder = GameRecorder(game, self.path)
+        game.play_until_over()
+        recorder.record_result(game)
+        lines = self.lines()
+        self.assertEqual(lines[0], "MODE Automated")
+        self.assertEqual(len([l for l in lines if l.startswith("MOVE")]), game.move_count)
+
+
+class TestReplay(RecordReplayTestCase):
+    # user story 10: replay a recorded game
+    def assert_replay_matches(self, game):
+        replay = GameReplayer(self.path).play_all()
+        self.assertEqual(replay.pegs, game.pegs)
+        self.assertEqual(replay.move_count, game.move_count)
+        self.assertTrue(replay.is_game_over())
+
+    def test_replay_manual_game(self):
+        game = create_game("Manual", 7, "English", seed=5)
+        GameRecorder(game, self.path)
+        _play_manual(game)
+        self.assert_replay_matches(game)
+
+    def test_replay_manual_game_with_randomize(self):
+        game = create_game("Manual", 7, "Hexagon", seed=6)
+        GameRecorder(game, self.path)
+        _play_manual(game, randomize_at=(2, 5))
+        self.assertIn("RANDOMIZE", open(self.path).read())
+        self.assert_replay_matches(game)
+
+    def test_replay_automated_game(self):
+        game = create_game("Automated", 7, "English", seed=7)
+        GameRecorder(game, self.path)
+        game.play_until_over()
+        self.assert_replay_matches(game)
+
+    def test_replay_steps_one_event_at_a_time(self):
+        game = create_game("Manual", 7, "English")
+        GameRecorder(game, self.path)
+        start, end = game.get_legal_moves()[0]
+        game.make_move(start, end)
+        replayer = GameReplayer(self.path)
+        self.assertEqual(replayer.game.peg_count(), 32)
+        self.assertEqual(replayer.step(), ("MOVE", (start, end)))
+        self.assertEqual(replayer.game.peg_count(), 31)
+        self.assertIsNone(replayer.step())
+
+    def test_replay_rejects_bad_file(self):
+        with open(self.path, "w") as f:
+            f.write("this is not a recording\n")
+        with self.assertRaises(ValueError):
+            GameReplayer(self.path)
+
+    def test_replay_rejects_illegal_move(self):
+        with open(self.path, "w") as f:
+            f.write("MODE Manual\nBOARD English\nSIZE 7\nMOVE 0 0 0 2\n")
+        with self.assertRaises(ValueError):
+            GameReplayer(self.path).play_all()
+
+
 if __name__ == "__main__":
     unittest.main()
 

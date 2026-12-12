@@ -1,0 +1,4 @@
+# Peg Solitaire recording
+MODE Automated
+BOARD English
+SIZE 5

@@ -1,0 +1,18 @@
+# Peg Solitaire recording
+MODE Automated
+BOARD English
+SIZE 5
+MOVE 4 2 2 2
+MOVE 1 2 3 2
+MOVE 2 0 2 2
+MOVE 1 4 1 2
+MOVE 2 3 2 1
+MOVE 4 3 2 3
+MOVE 1 1 1 3
+MOVE 3 1 3 3
+MOVE 2 3 4 3
+MOVE 3 4 1 4
+MOVE 1 4 1 2
+MOVE 0 2 2 2
+MOVE 2 2 2 0
+RESULT LOSE 7

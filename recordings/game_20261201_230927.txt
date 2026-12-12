@@ -1,0 +1,4 @@
+# Peg Solitaire recording
+MODE Manual
+BOARD English
+SIZE 5

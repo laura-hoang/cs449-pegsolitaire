@@ -15,6 +15,7 @@ class SolitaireGame:
 
     def __init__(self, size=7, board_type="English", seed=None):
         self.rng = random.Random(seed)
+        self.recorder = None   # set by GameRecorder when recording is on
         self.start_new_game(size, board_type)
 
     # setup
@@ -129,6 +130,8 @@ class SolitaireGame:
         self.pegs.add(end)
         self.move_count += 1
         self.last_move = (start, end)
+        if self.recorder:
+            self.recorder.record_move(start, end)
         return True
 
     def randomize_board(self, attempts=200):
@@ -140,6 +143,8 @@ class SolitaireGame:
             if self.has_legal_moves():
                 break
         self.last_move = None
+        if self.recorder:
+            self.recorder.record_randomize(self.pegs)
         return self.pegs
 
 
@@ -190,6 +195,5 @@ def create_game(mode="Manual", size=7, board_type="English", seed=None, **option
     if mode == "Automated":
         return AutomatedGame(size, board_type, seed)
     raise ValueError(f"Unknown game mode: {mode}")
-
 
 

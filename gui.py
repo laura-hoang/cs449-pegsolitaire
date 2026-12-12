@@ -1,7 +1,8 @@
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, filedialog
 
 from game_logic import create_game, BOARD_TYPES, GAME_MODES
+from recording import GameRecorder, GameReplayer, RECORDINGS_DIR
 
 # pause between computer moves
 AUTO_DELAY_MS = 500
@@ -22,6 +23,9 @@ class SolitaireGUI:
         self.selected = None
         self.centers = {}      # board position -> (x, y) pixel center on the canvas
         self.auto_job = None   # pending root.after() id while autoplaying
+        self.recorder = None   # GameRecorder while "Record game" is checked
+        self.replayer = None   # GameReplayer while a replay is running
+        self.replay_job = None
 
         self._build_controls()
         self.status = tk.Label(root, text="")
@@ -69,9 +73,16 @@ class SolitaireGUI:
         self.step_btn = tk.Button(buttons, text="Step", command=self.auto_step)
         self.step_btn.pack(side="left", padx=6)
 
+        # sprint 4: record / replay
+        self.record_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(buttons, text="Record game", variable=self.record_var,
+                       command=self.new_game).pack(side="left", padx=(12, 0))
+        tk.Button(buttons, text="Replay...", command=self.choose_replay).pack(side="left", padx=6)
+
     # ---------- game control ----------
     def new_game(self):
         self.stop_autoplay()
+        self.stop_replay()
         mode = self.mode_var.get()
         options = {}
         if mode == "Manual" and self.auto_random_var.get():
@@ -82,6 +93,7 @@ class SolitaireGUI:
         except ValueError as error:
             messagebox.showerror("Invalid settings", str(error))
             return
+        self.recorder = GameRecorder(self.game) if self.record_var.get() else None
         self.selected = None
         self.status.config(fg="black")
         self._update_mode_buttons()
@@ -90,13 +102,16 @@ class SolitaireGUI:
             self.set_status("New game. Click a green-ringed peg, then a green hole to jump into.")
         else:
             self.set_status("Automated game. Press Autoplay or Step.")
+        if self.recorder:
+            self.set_status(f"Recording to {self.recorder.path}")
 
     def _update_mode_buttons(self):
         manual = self.game.mode == "Manual"
+        auto = self.game.mode == "Automated"
         on, off = "normal", "disabled"
         self.randomize_btn.config(state=on if manual else off)
-        self.autoplay_btn.config(state=off if manual else on)
-        self.step_btn.config(state=off if manual else on)
+        self.autoplay_btn.config(state=on if auto else off)
+        self.step_btn.config(state=on if auto else off)
 
     def randomize(self):
         if self.game.mode != "Manual" or self.game.is_game_over():
@@ -116,6 +131,9 @@ class SolitaireGUI:
             self.set_status(f"Randomize every {RANDOMIZE_EVERY} moves is {state}.")
 
     def click_hole(self, position):
+        if self.game.mode == "Replay":
+            self.set_status("A replay is running. Press New Game to play.")
+            return
         if self.game.mode != "Manual":
             self.set_status("This is an automated game. Use Autoplay or Step.")
             return
@@ -173,10 +191,64 @@ class SolitaireGUI:
             self.auto_job = None
         self.autoplay_btn.config(text="Autoplay")
 
+    # ---------- replay ----------
+    def choose_replay(self):
+        path = filedialog.askopenfilename(
+            title="Choose a recorded game", initialdir=RECORDINGS_DIR,
+            filetypes=[("Recorded games", "*.txt"), ("All files", "*.*")])
+        if path:
+            self.start_replay(path)
+
+    def start_replay(self, path):
+        self.stop_autoplay()
+        self.stop_replay()
+        try:
+            replayer = GameReplayer(path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Can't replay", str(error))
+            return
+        self.replayer = replayer
+        self.recorder = None
+        self.game = replayer.game
+        self.selected = None
+        self.status.config(fg="black")
+        self._update_mode_buttons()
+        self.draw_board()
+        self.set_status(f"Replaying {replayer.mode} game ({len(replayer.events)} steps)...")
+        self.replay_job = self.root.after(AUTO_DELAY_MS, self._replay_tick)
+
+    def _replay_tick(self):
+        self.replay_job = None
+        try:
+            event = self.replayer.step()
+        except ValueError as error:
+            messagebox.showerror("Can't replay", str(error))
+            return
+        self.draw_board()
+        if event:
+            kind, data = event
+            step = f"{self.replayer.index}/{len(self.replayer.events)}"
+            if kind == "MOVE":
+                self.set_status(f"Replay {step}: move {data[0]} -> {data[1]}")
+            else:
+                self.set_status(f"Replay {step}: board randomized")
+            self.replay_job = self.root.after(AUTO_DELAY_MS, self._replay_tick)
+        else:
+            self.set_status("Replay finished.")
+            self._check_game_over()
+
+    def stop_replay(self):
+        if self.replay_job:
+            self.root.after_cancel(self.replay_job)
+            self.replay_job = None
+        self.replayer = None
+
     # ---------- shared ----------
     def _check_game_over(self):
         if not self.game.is_game_over():
             return False
+        if self.recorder:
+            self.recorder.record_result(self.game)
         title = self.game.result_title()
         self.set_status(f"{title.upper()}: {self.game.result_message()}")
         self.status.config(fg="green" if self.game.is_win() else "red")
@@ -185,12 +257,15 @@ class SolitaireGUI:
         return True
 
     def set_status(self, message):
-        self.status.config(text=f"{message}   |   {self.game.mode} · "
+        mode = self.game.mode
+        if mode == "Replay":
+            mode = f"Replay of {self.game.recorded_mode}"
+        self.status.config(text=f"{message}   |   {mode} · "
                                 f"{self.game.board_type} {self.game.size} · "
                                 f"Pegs: {self.game.peg_count()}")
 
     def _pixel_center(self, position):
-        """Map a board position to the (x, y) pixel center of its circle."""
+        # map board position to the (x, y) pixel center of its circle
         a, b = position
         if self.game.board_type == "Hexagon":
             # axial (q, r) -> staggered rows, so the board looks like a hexagon
@@ -249,7 +324,7 @@ class SolitaireGUI:
                 self.canvas.create_line(x - d, y + d, x + d, y - d, fill="#dc2626", width=4)
 
     def on_canvas_click(self, event):
-        """Find the circle under the mouse and treat it as a click on that hole."""
+        # find the circle under the mouse and treat it as a click on that hole
         for position, (x, y) in self.centers.items():
             if (event.x - x) ** 2 + (event.y - y) ** 2 <= (CELL / 2) ** 2:
                 self.click_hole(position)
@@ -263,4 +338,4 @@ if __name__ == "__main__":
 
 
 
-    
+
