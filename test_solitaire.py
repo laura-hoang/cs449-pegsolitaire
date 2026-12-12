@@ -193,7 +193,7 @@ class TestRandomize(unittest.TestCase):
         self.assertEqual(game.peg_count(), 30)
 
 
-# ---------- sprint 4: record and replay ----------
+# sprint 4
 import os
 import tempfile
 
@@ -321,9 +321,101 @@ class TestReplay(RecordReplayTestCase):
             GameReplayer(self.path).play_all()
 
 
+# sprint 5
+import random
+
+
+class TestCoverageGaps(RecordReplayTestCase):
+    # lines the sprint 4 coverage run showed were never executed
+    def test_position_queries(self):
+        game = create_game("Manual", 7, "English")
+        self.assertTrue(game.is_valid_position((3, 3)))
+        self.assertFalse(game.is_valid_position((0, 0)))   # English corner
+        self.assertFalse(game.is_occupied(game.center()))
+        self.assertTrue(game.is_occupied((0, 3)))
+
+    def test_win_message(self):
+        game = create_game("Manual", 7, "English")
+        game.pegs = {(3, 3)}
+        self.assertTrue(game.is_win())
+        self.assertEqual(game.result_title(), "You win!")
+        self.assertIn("solved", game.result_message())
+
+    def test_default_file_names_are_unique(self):
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as folder:
+            os.chdir(folder)
+            try:
+                game = create_game("Manual", 7, "English")
+                first = GameRecorder(game).path
+                second = GameRecorder(game).path
+                self.assertNotEqual(first, second)
+                self.assertTrue(os.path.exists(first) and os.path.exists(second))
+            finally:
+                os.chdir(old)
+
+    def test_result_line_is_read_back(self):
+        game = create_game("Automated", 5, "Diamond", seed=8)
+        recorder = GameRecorder(game, self.path)
+        game.play_until_over()
+        recorder.record_result(game)
+        recorder.record_result(game)          # second call must not add a line
+        self.assertEqual(sum(l.startswith("RESULT") for l in self.lines()), 1)
+        replayer = GameReplayer(self.path)
+        self.assertEqual(replayer.result[1], game.peg_count())
+
+    def test_missing_header_rejected(self):
+        with open(self.path, "w") as f:
+            f.write("MODE Manual\nSIZE 7\n")
+        with self.assertRaises(ValueError):
+            GameReplayer(self.path)
+
+    def test_randomize_off_board_rejected(self):
+        with open(self.path, "w") as f:
+            f.write("MODE Manual\nBOARD English\nSIZE 7\nRANDOMIZE 0,0 3,3\n")
+        with self.assertRaises(ValueError):
+            GameReplayer(self.path).play_all()
+
+
+class TestFuzz(RecordReplayTestCase):
+    # simple fuzzing: many random games and random garbage files
+    def test_random_games_keep_invariants_and_replay(self):
+        rng = random.Random(2026)
+        for _ in range(150):
+            board = rng.choice(["English", "Hexagon", "Diamond"])
+            size = rng.choice([5, 7, 9])
+            game = create_game("Manual", size, board, seed=rng.random(),
+                               randomize_every=rng.choice([0, 0, 2, 3]))
+            GameRecorder(game, self.path)
+            start_pegs = game.peg_count()
+            while not game.is_game_over():
+                before = game.peg_count()
+                self.assertTrue(game.make_move(*rng.choice(game.get_legal_moves())))
+                self.assertEqual(game.peg_count(), before - 1)
+                self.assertTrue(game.pegs <= game.valid_positions)
+            self.assertEqual(game.peg_count(), start_pegs - game.move_count)
+            self.assertEqual(GameReplayer(self.path).play_all().pegs, game.pegs)
+
+    def test_garbage_recordings_only_raise_value_error(self):
+        rng = random.Random(7)
+        words = ["MODE", "BOARD", "SIZE", "MOVE", "RANDOMIZE", "RESULT",
+                 "Manual", "English", "7", "-3", "x", "1,2", "999", ""]
+        for _ in range(300):
+            lines = [" ".join(rng.choice(words) for _ in range(rng.randint(0, 5)))
+                     for _ in range(rng.randint(0, 6))]
+            with open(self.path, "w") as f:
+                f.write("\n".join(lines))
+            try:
+                GameReplayer(self.path).play_all()
+            except ValueError:
+                pass   # rejecting a bad file is the correct behavior
+
+
 if __name__ == "__main__":
     unittest.main()
 
 
 
-    
+
+
+
